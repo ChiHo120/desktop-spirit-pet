@@ -1,6 +1,14 @@
 # 桌面小灵宠 · Desktop Spirit Pet
 
-一个使用 Windows PowerShell 和 WPF 编写的桌面小灵宠。透明、无边框的悬浮窗口配合动画，展示电脑实时硬件与网络状态，无需额外安装运行时。
+版本：0.0.2
+
+一个使用 Windows PowerShell 和 WPF 编写的桌面小灵宠。透明、无边框的悬浮窗口配合动画，展示电脑实时硬件与网络状态，无需额外安装运行时。任务栏、QQ 音乐和歌名声波在安装包的另一个文件夹里。
+
+## 安装包
+
+发布文件是 `桌面布局安装包.zip`（GitHub Release `v0.0.1`）。在新的 Windows 电脑上解压后双击 `安装.bat`。安装程序会显示电脑厂商和型号；认出来的电脑会填入以前用过的两个文件夹，也可以手动改小灵文件夹和任务栏文件夹。
+
+不含额度密钥。QQ 音乐需要在新电脑上另行安装，安装时可以自己选 `QQMusic.exe`。
 
 ## 功能
 
@@ -8,6 +16,7 @@
 - 展示磁盘总用量，点击后展开各盘信息，同时显示磁盘读写活动。
 - 显示网络速度、Wi-Fi 地址，以及识别到的 VPN 公网和隧道地址。
 - 显示电池、开机时长和设备信息。
+- 右上角显示 Codex 会员周额度已用百分比，悬停查看重置时间。Codex 约每 2 分钟刷新，独立的 Token API 额度约每 30 秒刷新，也可右键立即刷新。
 - 支持拖动、收起、置顶、托盘找回和可选的开机启动。
 - 支持滚轮、滑条和右键菜单缩放，范围为 10%–140%。
 
@@ -17,7 +26,7 @@
 
 1. 下载仓库并解压，或克隆到本地。
 2. 双击 `start.bat`。
-3. 拖动小灵宠调整位置，单击收起或展开，右键打开菜单。
+3. 拖动小灵宠调整位置，单击在屏幕右上角展开/收起详情卡，右键打开菜单。详情卡的“×”只收起详情，退出小灵请用右键菜单。
 
 也可以在项目目录运行：
 
@@ -27,9 +36,29 @@ powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\pet.ps1
 
 启动命令中的 `ExecutionPolicy Bypass` 仅作用于该 PowerShell 进程，不修改系统持久执行策略。脚本使用 UTF-8 BOM 编码，修改时请保留编码以兼容 Windows PowerShell。
 
+## 额度显示
+
+每次启动默认收起详情面板，头顶常驻 Codex 额度；Token API 仅在可用时以同款 `Token` + 臻彩 `API` 徽章与臻彩流光金额显示，暂时不可用或未连接时自动隐藏。点击小灵或头顶额度区，会在小灵所在屏幕的工作区右上角展开详情，小灵本体留在原位；再次点击或点击详情卡“×”收起。每次展开都会重新定位到右上角，缩放或内容变长时也会保持在屏幕内，超长内容可滚动查看。悬停各行可看说明与更新时间。
+
+Codex 额度默认启用。小灵通过本机 Codex 的 [App Server](https://developers.openai.com/codex/app-server/) 查询会员用量，优先使用本机用户目录下的 .codex2，目录不存在时沿用 Codex 默认环境。仅为查询子进程指定配置目录，不修改系统环境变量。小灵不直接读取登录文件，也不需要填写 API Key。
+
+头顶优先显示 7 天窗口的已用百分比，进度条随用量增加。只有短周期时会标明实际周期。悬停或展开可查看各周期的用量、重置时间（本地时间）和套餐。网络失败时会标明缓存，退出登录后清除旧读数。
+
+API 额度默认关闭。右键小灵，选择“设置额度连接…”，输入 API Key 并启用 API 额度。Key 使用当前 Windows 用户的 DPAPI 加密，保存在 `%LOCALAPPDATA%\桌面小灵宠\quotas.json`；明文 Key 不写入项目或日志。输入框留空会保留已存 Key，清除操作需点击保存才生效。若旧 Key 因 Windows 用户或加密数据变化而无法解密，小灵会明确要求重新输入；不会自动删除或发送该密文。
+
+Token API 主值只显示每日剩余。优先采用接口的每日窗口或订阅日额度，不使用钱包总余额。对于 `unrestricted` Key，接口只返回日用量：在设置中填写仪表盘的“每日上限（美元）”，小灵按北京时间当天的实际消费估算剩余。上限保存在本机，后台上限调整后需同步修改；若账户还有其他 Key，账户共享额度以仪表盘为准。留空且接口无日上限时显示“每日剩余未知”。
+
+当前 API 地址为 `http://token.acerobotics.com/v1`，连接没有加密，Key 可能被截获。必须主动勾选设置中的 HTTP 明文传输确认项才能启用请求。此处查询的是所填 API Key 对应的额度，可能与 [API 仪表盘](http://token.acerobotics.com/dashboard) 显示的账户总额度不同。
+
+额度在独立后台任务中约每 30 秒更新；右键“立即刷新额度”可提前查询。界面显示最后成功更新时间，断网或临时查询失败时保留本次运行最近成功的读数并标记为缓存；缓存不会作为最新额度显示，也不会保存到磁盘。
+
+## AI 工作
+
+头顶额度条下方会浮出一条“AI 工作”列表，实时显示当前正在运行的 Codex 任务和 Devin 会话：标题、项目文件夹、当前步骤和已运行时长，最多列出 6 条。数据完全在本机读取（Codex 会话日志与 Devin 本地数据库，只读不写），约每 2 秒后台刷新；这条列表是点击穿透的，不会挡住下面窗口的操作。右键菜单中的“显示 AI 工作”可以开关它，选择会保存在 `window.json`。展开详情卡时列表自动隐藏。
+
 ## 设置与网络请求
 
-窗口位置、置顶、展开和缩放设置保存在 `%LOCALAPPDATA%\桌面小灵宠\window.json`，运行日志也保存在该目录。右键菜单中可启用或关闭开机启动。
+窗口位置、置顶和缩放设置保存在 `%LOCALAPPDATA%\桌面小灵宠\window.json`，每次启动默认收起详情面板；运行日志也保存在该目录。右键菜单中可启用或关闭开机启动。
 
 检测到 VPN 后，公网 IP 与位置查询会请求 `ip-api.com`（HTTP），失败时尝试 `ipwho.is`（HTTPS）。这些服务能够看到发起请求的公网 IP；位置结果是 IP 地理信息，可能与实际位置不同。内网隧道地址在本机读取并显示，不作为查询参数发送给上述服务。
 
@@ -41,6 +70,11 @@ powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\pet.ps1
 | --- | --- |
 | `pet.ps1` | WPF 窗口、动画、交互与后台采样 |
 | `sensors.ps1` | 性能计数器、硬件、电池及网络信息读取 |
+| `codex-quota.ps1` | 通过 Codex 客户端查询并解析会员额度 |
+| `token-quota.ps1` | 查询、解析 API Key 对应的额度 |
+| `quota-settings.ps1` | 额度设置弹窗与 DPAPI 加密存储 |
+| `quota-worker.ps1` | 额度后台轮询、刷新与内存缓存 |
+| `ai-tasks.ps1` | 运行中 Codex/Devin 任务的本地只读探测 |
 | `start.bat` | 双击启动入口 |
 | `check-place.ps1` | IP 位置标签的示例检查 |
 
@@ -58,4 +92,27 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\pet.ps1 -SelfTest
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\check-place.ps1
+```
+
+检查真实额度连接（按照保存的启用状态和 HTTP 确认设置发起请求）：
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\pet.ps1 -QuotaSelfTest
+```
+
+运行不访问真实账户的额度 fixture 检查：
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\test-codex-quota.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\test-token-quota.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\test-quota-worker.ps1
+powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\test-quota-settings.ps1
+powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\test-pet-quota-layout.ps1
+powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\test-pet-details-window.ps1
+```
+
+离屏检查额度设置弹窗布局并生成预览（不读取设置或密钥）：
+
+```powershell
+powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\test-quota-settings-layout.ps1
 ```
