@@ -22,7 +22,7 @@ public static class DockGlass {
         public int GradientColor;
         public int AnimationId;
     }
-    public static int Apply() {
+    public static int Apply(string expectedPath) {
         int count = 0;
         EnumWindows((h, l) => {
             var name = new StringBuilder(256);
@@ -35,7 +35,7 @@ public static class DockGlass {
                 if (!process.ProcessName.Equals("Rainmeter", StringComparison.OrdinalIgnoreCase)) return true;
                 string path = "";
                 try { path = process.MainModule.FileName ?? ""; } catch { }
-                if (path.IndexOf("Tree_tasks", StringComparison.OrdinalIgnoreCase) < 0) return true;
+                if (!String.Equals(path, expectedPath, StringComparison.OrdinalIgnoreCase)) return true;
             } catch { return true; }
             var accent = new ACCENTPOLICY();
             accent.AccentState = 4;
@@ -61,5 +61,5 @@ public static class DockGlass {
 }
 "@
 }
-$applied = [DockGlass]::Apply()
+$applied = [DockGlass]::Apply((Join-Path $PSScriptRoot 'Rainmeter\Rainmeter.exe'))
 Write-Output "glass=$applied"

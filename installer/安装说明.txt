@@ -1,0 +1,13 @@
+﻿桌面布局与桌面小灵宠 0.0.3   ·   Windows 11 x64
+
+1. 将整个 ZIP 解压到本地磁盘，双击“安装.exe”。请保留同目录的 Setup.ps1 和 payload。
+2. 选择两个独立的目录。首次安装推荐使用默认位置。QQ 音乐为可选项，可选择本机 QQMusic.exe。
+3. 需要登录时自动运行，可以勾选“为当前用户添加登录自启”。默认保持现有登录设置。选择“安装”。
+4. 可在任务栏目录双击“启动桌面布局.lnk”重新打开全部组件。只启动桌宠时，双击桌宠目录中的 start.bat。
+
+升级前请备份两个安装目录并退出旧版的桌宠、文件夹窗口和 Rainmeter。若后台组件仍在运行，请关闭旧版的 TreeDockMusic 和 TreeDockServices 后重试。选择原目录更新会重新生成皮肤，保留 dock-preferences.json 和当前用户的桌宠设置。不要选择其他软件或个人资料目录。
+关闭开机自启时，可以在 Windows 启动文件夹（Win + R，输入 shell:startup）中移除“桌面布局”快捷方式。若只需关闭桌宠，可在小灵的右键菜单中取消开机启动。
+安装器使用 Windows 自带的 Windows PowerShell 5.1 与 .NET Framework。无需联网下载依赖。应用图标取自本机开始菜单，QQ 音乐和 Codex 需单独安装。额度与网络信息功能可能访问对应服务。
+本项目的安装程序及自编译组件没有代码签名。可在发布页面下载 .sha256 核对原始 ZIP 文件。请仅运行可信来源的安装包。
+本包包含 Rainmeter 4.5.28.3936 x64 及所需插件。对应源码和许可文本位于 payload\tasks\Rainmeter\Notices。
+项目 https://github.com/ChiHo120/desktop-spirit-pet/releases/tag/v0.0.3

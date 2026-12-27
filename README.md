@@ -2,7 +2,13 @@
 
 本分支基于 `1dc9c18`，包含桌宠和 TreeDock 的性能优化。桌宠复用任务解析结果，按需启动消息监测，详情面板收起时减少重绘。TreeDock 合并了窗口定位和工作区维护，音乐暂停时停止计算音柱，播放时仍每 40 毫秒刷新。
 
-## 构建优化版
+## 安装 0.0.3
+
+在 [GitHub Releases](https://github.com/ChiHo120/desktop-spirit-pet/releases/tag/v0.0.3) 下载 `desktop-layout-0.0.3-windows-x64.zip`。完整解压，打开 `安装.exe`，选择桌宠和任务栏的安装目录。登录自启默认不勾选。升级前请先退出旧版并备份原目录。详见[安装说明](installer/安装说明.txt)。
+
+ZIP 已包含便携版 Rainmeter 4.5.28.3936、音频插件、对应源码和许可。安装不需要联网下载依赖。桌宠的账户额度和网络信息功能可能访问对应服务。本项目自编译的程序未做代码签名，可用随附的 SHA-256 文件核对下载内容。
+
+## 从源码构建优化版
 
 在 64 位 Windows PowerShell 5.1 下，从仓库根目录运行以下命令。构建使用 Windows 自带的 .NET Framework 4.x 编译器和系统 WinRT 元数据，在 Windows 11 x64 上验证。
 
@@ -15,7 +21,13 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\installer\Build-Optimi
 - **独立桌宠**　双击 `build\pet\start.bat`。该目录含 GPU 采样库 `SpiritGpu.dll`。直接从仓库启动时若缺少该库，桌宠会回退到 PowerShell 性能计数器。
 - **更新已有布局**　先备份原目录，退出桌宠、文件夹窗口、Rainmeter 和 TreeDock 后台程序。将 `build\pet` 和 `build\tasks` 中的内容分别合并到原桌宠和任务栏目录，保留原有配置、资源与快捷方式。在任务栏目录用 Windows PowerShell 运行 `.\redesign-docks.ps1 -NoLaunch` 重新生成顶栏和侧栏，然后运行 `.\启动桌面布局.ps1`。
 
-布局更新依赖已有的便携版 Rainmeter、AudioLevel 和 Win7Audio 插件、图标、`dock-preferences.json` 和 `install.json`。如果应用栏启用了 Codex，还需要原目录的 `Codex.lnk`。本分支提供源码和更新构建脚本，未包含第三方程序、本机生成的皮肤、个人配置或完整安装包。旧的 `Build-Package.ps1` 依赖外部安装资源，本分支的优化版使用 `Build-Optimized.ps1` 构建。
+更新构建依赖已有的便携版 Rainmeter、音频插件、`dock-preferences.json` 和 `install.json`。首次安装请使用上面的完整安装包。
+
+构建完整 ZIP 时，需准备 [Rainmeter 4.5.28.3936 x64 便携版程序](https://github.com/rainmeter/rainmeter/releases/tag/v4.5.28.3936) 和[同版本源码压缩包](https://codeload.github.com/rainmeter/rainmeter/zip/refs/tags/v4.5.28.3936)。脚本会核验所用文件的 SHA-256 和运行程序的签名。将下方示例路径改为实际路径，输出目录必须为新目录。
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\installer\Build-Package.ps1 -RainmeterDir .\vendor\Rainmeter -RainmeterSourceZip .\vendor\rainmeter-source.zip -OutputRoot .\build\release
+```
 
 ## 性能实测
 

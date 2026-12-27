@@ -25,7 +25,7 @@ $excluded='Administrative Tools|Accessibility|Windows PowerShell|Office Tools|St
 $preferences=Get-Content -LiteralPath (Join-Path $PSScriptRoot 'dock-preferences.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 $hiddenTopApps=@($preferences.HiddenApplications)
 $visibleApplications=@($preferences.VisibleApplications)
-$links=Get-ChildItem $ap,$cp -Filter '*.lnk' -Recurse | Where-Object {
+$links=Get-ChildItem $ap,$cp -Filter '*.lnk' -Recurse -ErrorAction SilentlyContinue | Where-Object {
  $_.FullName -notmatch $excluded -and $_.BaseName -notmatch '卸载|政策|手册|Help|Release Notes|Skype|Publisher|OneDrive|Rainmeter|QQ音乐|听歌识曲' -and $hiddenTopApps -notcontains $_.BaseName -and $visibleApplications -contains $_.BaseName
 }
 $priority=@('Google Chrome','Microsoft Edge','微信','飞书','Codex','Cursor','Visual Studio Code','Excel','Word','PowerPoint','Snipaste','DeepSeek Harness','VMware Workstation Pro','TIM','Acrobat Reader','EV录屏','ZCode','CC Switch','FlClash','7-Zip File Manager','Outlook (classic)','OneNote','Access')
@@ -33,7 +33,9 @@ $items=New-Object System.Collections.Generic.List[object]
 $seen=@{}
 foreach($name in $priority){
  $lnk=$links | Where-Object {$_.BaseName -ieq $name} | Select-Object -First 1
- if($name -eq 'Codex' -and $visibleApplications -contains $name -and $hiddenTopApps -notcontains $name){$lnk=Get-Item "$root/Codex.lnk"}
+ if($name -eq 'Codex' -and $visibleApplications -contains $name -and $hiddenTopApps -notcontains $name -and (Test-Path -LiteralPath "$root/Codex.lnk" -PathType Leaf)){
+  $lnk=Get-Item -LiteralPath "$root/Codex.lnk"
+ }
  if($lnk){
   $s=$w.CreateShortcut($lnk.FullName)
   if($s.TargetPath -and (Test-Path -LiteralPath $s.TargetPath -PathType Leaf) -and -not $seen.ContainsKey($s.TargetPath)){
@@ -70,11 +72,25 @@ foreach($app in $topList){[void]$items.Add($app)}
 foreach($app in $leftList){[void]$items.Add($app)}
 $topCount=$topList.Count
 $resources="$root/Rainmeter/Skins/TreeDock/@Resources"
-New-Item -ItemType Directory -Force -Path "$resources/Icons" | Out-Null
+New-Item -ItemType Directory -Force -Path "$resources/Icons","$skinRoot/Top","$skinRoot/Left" | Out-Null
+foreach($iconName in 'left0','top0'){
+ $iconPath="$resources/Icons/$iconName.png"
+ if(Test-Path -LiteralPath $iconPath){continue}
+ $ico=[Drawing.Icon]::ExtractAssociatedIcon((Join-Path $env:WINDIR 'explorer.exe'))
+ $bmp=$ico.ToBitmap()
+ try{$bmp.Save($iconPath,[Drawing.Imaging.ImageFormat]::Png)}finally{$bmp.Dispose();$ico.Dispose()}
+}
 $i=0
 foreach($a in $items){
  $target=$a.Target
- if($a.Name -eq 'Codex'){$target=Join-Path (Get-AppxPackage 'OpenAI.Codex').InstallLocation 'app/ChatGPT.exe'}
+ if($a.Name -eq 'Codex'){
+  try{
+   $pkg=Get-AppxPackage 'OpenAI.Codex' -ErrorAction Stop | Select-Object -First 1
+   if($pkg -and (Test-Path -LiteralPath (Join-Path $pkg.InstallLocation 'app\ChatGPT.exe'))){
+    $target=Join-Path $pkg.InstallLocation 'app\ChatGPT.exe'
+   }
+  }catch{}
+ }
  try{
   $ico=[Drawing.Icon]::ExtractAssociatedIcon($target)
   $bmp=$ico.ToBitmap()
@@ -360,24 +376,27 @@ LeftMouseUpAction=["__CODEXLAUNCH__"]
 MouseActionCursor=1
 ToolTipText=打开 Codex
 '@
-$qqLinkCheck = Get-ChildItem $ap,$cp -Filter 'QQ音乐.lnk' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
-$qqTargetCheck = ''
-if ($qqLinkCheck) { $qqTargetCheck = $w.CreateShortcut($qqLinkCheck.FullName).TargetPath }
-if ($qqTargetCheck -and (Test-Path -LiteralPath $qqTargetCheck -PathType Leaf)) {
-$qqLaunch='D:\qq_music\QQMusic\QQMusic.exe'
-$qqIconSource=$qqLaunch
-$qqLnk=Get-ChildItem $ap,$cp -Filter 'QQ音乐.lnk' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
-if($qqLnk){
- $qqLaunch=$qqLnk.FullName
- $qs=$w.CreateShortcut($qqLnk.FullName)
- if($qs.TargetPath -and (Test-Path -LiteralPath $qs.TargetPath)){$qqIconSource=$qs.TargetPath}
+$qqTargetCheck=''
+$settingsFile=Join-Path $PSScriptRoot 'install.json'
+if(Test-Path -LiteralPath $settingsFile){
+ $qqTargetCheck=[string](Get-Content -LiteralPath $settingsFile -Raw -Encoding UTF8 | ConvertFrom-Json).Qq
 }
+$qqLaunch=$qqTargetCheck
+if(!$qqTargetCheck -or !(Test-Path -LiteralPath $qqTargetCheck -PathType Leaf)){
+ $qqLinkCheck=Get-ChildItem $ap,$cp -Filter '*.lnk' -Recurse -ErrorAction SilentlyContinue | Where-Object {$_.BaseName -in 'QQ音乐','QQMusic'} | Select-Object -First 1
+ if($qqLinkCheck){
+  $qqLaunch=$qqLinkCheck.FullName
+  $qqTargetCheck=$w.CreateShortcut($qqLaunch).TargetPath
+ }
+}
+if ($qqTargetCheck -and (Test-Path -LiteralPath $qqTargetCheck -PathType Leaf)) {
+$qqIconSource=$qqTargetCheck
 try{
  $ico=[Drawing.Icon]::ExtractAssociatedIcon($qqIconSource)
  $bmp=$ico.ToBitmap()
  $bmp.Save("$resources/Icons/qqmusic.png",[Drawing.Imaging.ImageFormat]::Png)
  $bmp.Dispose();$ico.Dispose()
-}catch{}
+}catch{Copy-Item -LiteralPath "$resources/Icons/top0.png" -Destination "$resources/Icons/qqmusic.png" -Force}
 $musicX=43+$topCount*35
 $textX=$musicX+26
 $textW=78
@@ -647,7 +666,7 @@ if (-not ($qqTargetCheck -and (Test-Path -LiteralPath $qqTargetCheck -PathType L
     $top = [regex]::Replace($top, '\["[^"]*qq-nowplaying\.ps1"\]', '')
     $left = [regex]::Replace($left, '\["[^"]*qq-nowplaying\.ps1"\]', '')
 }
-$codexLaunch='D:/Tree_tasks/Codex.lnk'
+$codexLaunch="$root/Codex.lnk"
 foreach($a in $items){ if($a.Name -eq 'Codex'){ $codexLaunch=$a.Path.Replace('\','/') } }
 try{
  $codexPkg=Get-AppxPackage 'OpenAI.Codex' | Select-Object -First 1
@@ -694,14 +713,22 @@ MouseActionCursor=1
 # Keep the requested launcher and volume control; do not restore unused widgets.
 $left=[regex]::Replace($left,'(?ms)^\[(?:AllApps|MeasureCodexScript|MeasureTick|MeasureH[0-3]|MeasureToken|MeasureTokenValue|TokenTrack|TokenFill|CodexBeat[0-3]|CodexBadge)\]\r?\n.*?(?=^\[|\z)','')
 $left=$left.Replace('__LEFTHEIGHT__',[string]$leftHeight).Replace('__ALLAPPSY__',[string]$allAppsY).Replace('__CODEXY__',[string]$codexY).Replace('__BADGEY__',[string]($allAppsY-24)).Replace('__BEATY__',[string]$beatY).Replace('__TOKENY__',[string]$tokenY).Replace('__TOKENH__',[string]$tokenH).Replace('__VOLUMEICONY__',[string]$volumeIconY).Replace('__VOLUMEY__',[string]$volumeY).Replace('__VOLUMEH__',[string]$volumeH).Replace('__VOLUMEHITS__',$volumeHits.ToString()).Replace('__CODEXLAUNCH__',$codexLaunch)
+if(!(Test-Path -LiteralPath $codexLaunch -PathType Leaf) -or !(Test-Path -LiteralPath "$resources/Icons/codex.png")){
+ $left=[regex]::Replace($left,'(?ms)^\[CodexIcon\]\r?\n.*?(?=^\[|\z)','')
+}
+if(!$qqTargetCheck -or !(Test-Path -LiteralPath $qqTargetCheck -PathType Leaf)){
+ $top=$top.Replace('["'+$root+'/TreeDockMusic.exe"]','')
+}
 WriteSkin Top $top
 WriteSkin Left $left
+if(-not (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'StartMenuButton.exe') -PathType Leaf)){
 $csc=Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
 if(-not (Test-Path -LiteralPath $csc)){$csc=Join-Path $env:WINDIR 'Microsoft.NET/Framework/v4.0.30319/csc.exe'}
 if(-not (Test-Path -LiteralPath $csc)){throw 'C# compiler unavailable for the Start menu button.'}
 $rootWin=$PSScriptRoot
 & $csc /nologo /target:winexe "/out:$rootWin\StartMenuButton.exe" "$rootWin\StartMenuButton.cs"
 if($LASTEXITCODE -ne 0){throw 'Failed to compile the Start menu button.'}
+}
 # Keep historical skins outside SkinPath so Rainmeter cannot auto-select them.
 New-Item -ItemType Directory -Force -Path $archiveRoot | Out-Null
 foreach($side in 'Top','Left'){
@@ -744,6 +771,6 @@ SnapEdges=0
 '@
 $ini=$ini.Replace('__SKINPATH__',(Join-Path $PSScriptRoot 'Rainmeter\Skins\')).Replace('__TASKBARHEIGHT__',[string]$taskbarHeight)
 [IO.File]::WriteAllText("$root/Rainmeter/Rainmeter.ini",$ini,[Text.Encoding]::Unicode)
-$items | ConvertTo-Json | Set-Content "$root/应用栏清单.json" -Encoding utf8
+ConvertTo-Json -InputObject @($items.ToArray()) | Set-Content "$root/应用栏清单.json" -Encoding utf8
 "Applications: $($items.Count); top: $topCount; left: $($items.Count-$topCount); folders: $($folders.Count)"
 if(-not $NoLaunch){& (Join-Path $PSScriptRoot 'start-layout.ps1') -SkipRegenerate}

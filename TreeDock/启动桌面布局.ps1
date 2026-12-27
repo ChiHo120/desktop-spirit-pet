@@ -34,6 +34,6 @@ $hub = Join-Path $cfg.Pet 'folder-hub.ps1'
 if (Test-Path -LiteralPath $hub) {
     $existing = @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -like '*folder-hub.ps1*' -and $_.CommandLine -notlike '*Get-CimInstance*' })
     if ($existing.Count -eq 0) {
-        Start-Process powershell.exe -ArgumentList '-NoProfile','-STA','-WindowStyle','Hidden','-ExecutionPolicy','Bypass','-File',$hub -WindowStyle Hidden
+        Start-Process powershell.exe -ArgumentList ('-NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File "{0}"' -f $hub) -WindowStyle Hidden
     }
 }
