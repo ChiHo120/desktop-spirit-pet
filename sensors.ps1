@@ -377,7 +377,7 @@ function Get-SpiritSnapshot {
     $snap.VpnName = [string]$links.VpnName
     $vpnRows = @()
     if ($links.VpnOn) {
-        $geo = Update-IpCountry ([string]$links.Vpn)
+        $geo = @{ Code = ''; Name = ''; PublicIp = '' }
         $snap.CountryCode = [string]$geo.Code
         $snap.CountryName = [string]$geo.Name
         $publicIp = [string]$geo.PublicIp
@@ -436,7 +436,34 @@ function Get-SpiritSnapshot {
     return $snap
 }
 
+# Native batch sampler is private to the GPU polling runspace.
+$script:SpiritGpuAssembly = [IO.Path]::Combine($PSScriptRoot, 'SpiritGpu.dll')
+$script:SpiritGpuSampler = $null
+$script:SpiritGpuRetryAfter = [DateTime]::MinValue
+
+function Close-SpiritGpuSampler {
+    if ($null -ne $script:SpiritGpuSampler) {
+        try { $script:SpiritGpuSampler.Dispose() } catch {}
+        $script:SpiritGpuSampler = $null
+    }
+}
+
 function Get-GpuBusyPercent {
+    if ([DateTime]::UtcNow -ge $script:SpiritGpuRetryAfter) {
+        try {
+            if ($null -eq $script:SpiritGpuSampler) {
+                if (-not ('SpiritNative.GpuSampler' -as [type])) {
+                    Add-Type -LiteralPath $script:SpiritGpuAssembly -ErrorAction Stop
+                }
+                $script:SpiritGpuSampler = [SpiritNative.GpuSampler]::new()
+            }
+            return $script:SpiritGpuSampler.Read()
+        } catch {
+            Close-SpiritGpuSampler
+            $script:SpiritGpuRetryAfter = [DateTime]::UtcNow.AddSeconds(30)
+        }
+    }
+    # Missing helper, unavailable PDH or device reset: keep the original implementation.
     $samples = (Get-Counter '\GPU Engine(*)\Utilization Percentage' -ErrorAction Stop).CounterSamples
     $sums = @{}
     foreach ($sample in $samples) {

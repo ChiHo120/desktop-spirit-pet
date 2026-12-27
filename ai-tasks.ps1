@@ -91,7 +91,8 @@ function Get-SpiritFileTail {
         if ($length -le 0) { return '' }
         $take = [Math]::Min($Bytes, $length)
         [void]$stream.Seek($length - $take, 'Begin')
-        $buffer = New-Object byte[] $take
+        if (!$script:RolloutBuffer -or $script:RolloutBuffer.Length -lt $take) { $script:RolloutBuffer = [byte[]]::new([math]::Max(131072,[int]$take)) }
+        $buffer = $script:RolloutBuffer
         $read = $stream.Read($buffer, 0, $take)
         return [System.Text.Encoding]::UTF8.GetString($buffer, 0, $read)
     } finally {
@@ -103,7 +104,7 @@ function Get-SpiritFileHead {
     param([string]$Path, [int]$Bytes = 16384)
     $stream = [System.IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite')
     try {
-        $buffer = New-Object byte[] $Bytes
+        $buffer = [byte[]]::new($Bytes)
         $read = $stream.Read($buffer, 0, $Bytes)
         return [System.Text.Encoding]::UTF8.GetString($buffer, 0, $read)
     } finally {
@@ -326,40 +327,61 @@ function Get-SpiritCodexStartedUnix {
     return $null
 }
 
+# Keep derived fields only. Re-evaluate files that cross the recent-write boundary
+# even when no more bytes arrive, and drop entries outside the original time window.
+$script:RolloutCache = @{}
 function Get-SpiritCodexTasks {
     param([string]$CodexRoot, [string]$CodexIndexPath, [string]$CodexStateDb)
-    $tasks = @()
-    if (-not (Test-Path -LiteralPath $CodexRoot)) { return $tasks }
-    $since = (Get-Date).AddHours(-12)
-    $files = @(Get-ChildItem -LiteralPath $CodexRoot -Recurse -Filter 'rollout-*.jsonl' -ErrorAction SilentlyContinue |
-        Where-Object { $_.LastWriteTime -gt $since })
-    if ($files.Count -eq 0) { return $tasks }
-    $titles = Get-SpiritCodexIndexTitles $CodexIndexPath
+    if (-not [IO.Directory]::Exists($CodexRoot)) { $script:RolloutCache = @{}; return }
+    $now = [DateTime]::Now
+    $since = $now.AddHours(-12)
+    $recentLimit = $now.AddSeconds(-30)
+    $next = @{}
     $running = @{}
+    $files = Get-ChildItem -LiteralPath $CodexRoot -Recurse -Filter 'rollout-*.jsonl' -File -ErrorAction SilentlyContinue
     foreach ($file in $files) {
-        try {
-            $tail = Get-SpiritFileTail $file.FullName
-            if ((Get-SpiritCodexTaskState -Tail $tail -LastWriteTime $file.LastWriteTime) -ne 'running') { continue }
-        } catch { continue }
-        $id = $file.Name
-        if ($file.Name -match '([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})') { $id = $Matches[1] }
-        $previous = $running[$id]
-        if ($null -ne $previous -and $previous.File.LastWriteTime -ge $file.LastWriteTime) { continue }
-        $running[$id] = @{ File = $file; Tail = $tail; Id = $id }
+        if ($file.LastWriteTime -le $since) { continue }
+        $key = $file.FullName
+        $recent = $file.LastWriteTime -gt $recentLimit
+        $entry = $script:RolloutCache[$key]
+        if ($null -eq $entry -or $entry.Length -ne $file.Length -or $entry.Stamp -ne $file.LastWriteTimeUtc.Ticks -or $entry.Recent -ne $recent) {
+            try {
+                $tail = Get-SpiritFileTail $key
+                $runningNow = (Get-SpiritCodexTaskState -Tail $tail -LastWriteTime $file.LastWriteTime) -eq 'running'
+                $entry = @{ Length = $file.Length; Stamp = $file.LastWriteTimeUtc.Ticks; Recent = $recent; Active = $runningNow }
+                if ($runningNow) {
+                    $id = $file.Name
+                    if ($id -match '([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})') { $id = $Matches[1] }
+                    $entry.Id = $id
+                    $entry.Path = $key
+                    $entry.Step = Get-SpiritCodexStep $tail
+                    $entry.StartedUnix = Get-SpiritCodexStartedUnix $tail
+                }
+            } catch { continue }
+            finally { $tail = $null }
+        }
+        $next[$key] = $entry
+        if ($entry.Active) {
+            $prev = $running[$entry.Id]
+            if ($null -eq $prev -or $prev.Stamp -lt $entry.Stamp) { $running[$entry.Id] = $entry }
+        }
     }
+    $script:RolloutCache = $next
+    if ($running.Count -eq 0) { return }
+    $titles = Get-SpiritCodexIndexTitles $CodexIndexPath
     foreach ($entry in $running.Values) {
         try {
-            $tasks += @{
+            # Titles and project names may change without a rollout write.
+            @{
                 Agent       = 'Codex'
                 Id          = [string]$entry.Id
                 Title       = Get-SpiritCodexTitle -StateDb $CodexStateDb -SessionId $entry.Id -Titles $titles
-                Project     = Get-SpiritCodexProject -StateDb $CodexStateDb -RolloutPath $entry.File.FullName -SessionId $entry.Id
-                Step        = Get-SpiritCodexStep $entry.Tail
-                StartedUnix = Get-SpiritCodexStartedUnix $entry.Tail
+                Project     = Get-SpiritCodexProject -StateDb $CodexStateDb -RolloutPath $entry.Path -SessionId $entry.Id
+                Step        = $entry.Step
+                StartedUnix = $entry.StartedUnix
             }
         } catch {}
     }
-    return $tasks
 }
 
 function Test-SpiritSessionLocked {
@@ -478,9 +500,9 @@ function Get-SpiritDevinTasks {
 
 function Get-SpiritAiTasks {
     param(
-        [string]$CodexRoot = (Join-Path $env:USERPROFILE '.codex\sessions'),
-        [string]$CodexIndexPath = (Join-Path $env:USERPROFILE '.codex\session_index.jsonl'),
-        [string]$CodexStateDb = (Join-Path $env:USERPROFILE '.codex\state_5.sqlite'),
+        [string]$CodexRoot = (Join-Path $env:LOCALAPPDATA 'Codex2\codex-home\sessions'),
+        [string]$CodexIndexPath = (Join-Path $env:LOCALAPPDATA 'Codex2\codex-home\session_index.jsonl'),
+        [string]$CodexStateDb = (Join-Path $env:LOCALAPPDATA 'Codex2\codex-home\state_5.sqlite'),
         [string]$DevinDb = (Join-Path $env:APPDATA 'devin\cli\sessions.db'),
         [string]$DevinLocksDir = (Join-Path $env:APPDATA 'devin\cli\session_locks'),
         [long]$NowUnix = 0

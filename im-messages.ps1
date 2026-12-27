@@ -569,6 +569,16 @@ function Invoke-SpiritImPolling {
     $seenPopups = @{}
     $iter = 0
     while (-not $Sync.Stop) {
+        if ($Sync.ImEnabled -eq $false) {
+            $Sync.ImHistory = $null
+            $Sync.ImUnread = $null
+            $history.Clear()
+            $seenPopups.Clear()
+            $mergeState = @{ FeedSig = ''; PopupExtra = @{}; FeedSigNew = ''; MutedChats = @(); FeedOk = $false }
+            $iter = 0
+            Start-Sleep -Milliseconds 500
+            continue
+        }
         $sw = [System.Diagnostics.Stopwatch]::StartNew()
         try {
             $nowUnix = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()

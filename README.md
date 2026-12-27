@@ -1,14 +1,32 @@
 # 桌面小灵宠 · Desktop Spirit Pet
 
-版本：0.0.2
+本分支基于 `1dc9c18`，包含桌宠和 TreeDock 的性能优化。桌宠复用任务解析结果，按需启动消息监测，详情面板收起时减少重绘。TreeDock 合并了窗口定位和工作区维护，音乐暂停时停止计算音柱，播放时仍每 40 毫秒刷新。
 
-一个使用 Windows PowerShell 和 WPF 编写的桌面小灵宠。透明、无边框的悬浮窗口配合动画，展示电脑实时硬件与网络状态，无需额外安装运行时。任务栏、QQ 音乐和歌名声波在安装包的另一个文件夹里。
+## 构建优化版
 
-## 安装包
+在 64 位 Windows PowerShell 5.1 下，从仓库根目录运行以下命令。构建使用 Windows 自带的 .NET Framework 4.x 编译器和系统 WinRT 元数据，在 Windows 11 x64 上验证。
 
-发布文件是 `桌面布局安装包.zip`（GitHub Release `v0.0.1`）。在新的 Windows 电脑上解压后双击 `安装.bat`。安装程序会显示电脑厂商和型号；认出来的电脑会填入以前用过的两个文件夹，也可以手动改小灵文件夹和任务栏文件夹。
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\installer\Build-Optimized.ps1
+```
 
-不含额度密钥。QQ 音乐需要在新电脑上另行安装，安装时可以自己选 `QQMusic.exe`。
+脚本只在新目录生成文件，不启动程序，也不读取本机的会话、快捷方式和应用清单。再次构建可以用 `-OutputRoot .\build-next` 指定新目录。
+
+- **独立桌宠**　双击 `build\pet\start.bat`。该目录含 GPU 采样库 `SpiritGpu.dll`。直接从仓库启动时若缺少该库，桌宠会回退到 PowerShell 性能计数器。
+- **更新已有布局**　先备份原目录，退出桌宠、文件夹窗口、Rainmeter 和 TreeDock 后台程序。将 `build\pet` 和 `build\tasks` 中的内容分别合并到原桌宠和任务栏目录，保留原有配置、资源与快捷方式。在任务栏目录用 Windows PowerShell 运行 `.\redesign-docks.ps1 -NoLaunch` 重新生成顶栏和侧栏，然后运行 `.\启动桌面布局.ps1`。
+
+布局更新依赖已有的便携版 Rainmeter、AudioLevel 和 Win7Audio 插件、图标、`dock-preferences.json` 和 `install.json`。如果应用栏启用了 Codex，还需要原目录的 `Codex.lnk`。本分支提供源码和更新构建脚本，未包含第三方程序、本机生成的皮肤、个人配置或完整安装包。旧的 `Build-Package.ps1` 依赖外部安装资源，本分支的优化版使用 `Build-Optimized.ps1` 构建。
+
+## 性能实测
+
+音乐未播放时，按相同进程范围在优化前后各采样约 90 秒。下表为测试电脑的平均值。CPU 按整机逻辑处理器总容量计算，内存采用私有工作集。
+
+| 范围 | 优化前 CPU | 优化后 CPU | 优化前内存 | 优化后内存 |
+| --- | ---: | ---: | ---: | ---: |
+| 桌宠 | 3.04% | 0.65% | 142.4 MiB | 188.6 MiB |
+| 桌宠、顶栏、侧栏、文件夹和辅助进程合计 | 5.49% | 1.30% | 250.4 MiB | 225.8 MiB |
+
+整组 CPU 占用下降约 76%，私有工作集下降约 10%。桌宠单独的私有工作集增加了 46.2 MiB。两轮的活跃任务数和进程运行时长有差异，其他环境的结果可能不同。
 
 ## 功能
 
@@ -40,7 +58,7 @@ powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\pet.ps1
 
 每次启动默认收起详情面板，头顶常驻 Codex 额度；Token API 仅在可用时以同款 `Token` + 臻彩 `API` 徽章与臻彩流光金额显示，暂时不可用或未连接时自动隐藏。点击小灵或头顶额度区，会在小灵所在屏幕的工作区右上角展开详情，小灵本体留在原位；再次点击或点击详情卡“×”收起。每次展开都会重新定位到右上角，缩放或内容变长时也会保持在屏幕内，超长内容可滚动查看。悬停各行可看说明与更新时间。
 
-Codex 额度默认启用。小灵通过本机 Codex 的 [App Server](https://developers.openai.com/codex/app-server/) 查询会员用量，优先使用本机用户目录下的 .codex2，目录不存在时沿用 Codex 默认环境。仅为查询子进程指定配置目录，不修改系统环境变量。小灵不直接读取登录文件，也不需要填写 API Key。
+Codex 额度默认启用。小灵通过本机 Codex 的 [App Server](https://developers.openai.com/codex/app-server/) 查询会员用量，优先使用本机的 %LOCALAPPDATA%\Codex2\codex-home，目录不存在时沿用 Codex 默认环境。仅为查询子进程指定配置目录，不修改系统环境变量。小灵不直接读取登录文件，也不需要填写 API Key。
 
 头顶优先显示 7 天窗口的已用百分比，进度条随用量增加。只有短周期时会标明实际周期。悬停或展开可查看各周期的用量、重置时间（本地时间）和套餐。网络失败时会标明缓存，退出登录后清除旧读数。
 

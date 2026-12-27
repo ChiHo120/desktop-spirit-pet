@@ -89,7 +89,7 @@ function Get-CodexQuota {
     $info.StandardOutputEncoding = [Text.Encoding]::UTF8
     $info.WorkingDirectory = $env:USERPROFILE
     # Select the confirmed desktop profile only in this child, even on shortcut launches.
-    $profileDir = Join-Path $env:USERPROFILE '.codex2'
+    $profileDir = Join-Path $env:LOCALAPPDATA 'Codex2\codex-home'
     if (Test-Path -LiteralPath $profileDir -PathType Container) {
         $info.EnvironmentVariables['CODEX_HOME'] = $profileDir
     }

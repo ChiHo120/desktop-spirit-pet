@@ -8,6 +8,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+Import-Module (Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Security\Microsoft.PowerShell.Security.psd1') -Global -ErrorAction Stop
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $lib = Join-Path $root 'sensors.ps1'
 . $lib
@@ -17,7 +18,7 @@ $quotaWorkerLib = Join-Path $root 'quota-worker.ps1'
 $aiTasksLib = Join-Path $root 'ai-tasks.ps1'
 . $aiTasksLib
 $imLib = Join-Path $root 'im-messages.ps1'
-. $imLib
+if ($ImSelfTest) { . $imLib }
 
 if ($QuotaSelfTest) {
     . $quotaWorkerLib
@@ -136,6 +137,20 @@ if (-not (Test-Path $stateDir)) { New-Item -ItemType Directory -Path $stateDir |
 $statePath = Join-Path $stateDir 'window.json'
 $logPath = Join-Path $stateDir 'log.txt'
 $startupLink = Join-Path ([Environment]::GetFolderPath('Startup')) '桌面小灵宠.lnk'
+function Test-SpiritLayoutStartup {
+    $linkPath = Join-Path ([Environment]::GetFolderPath('Startup')) '桌面布局.lnk'
+    if (-not (Test-Path -LiteralPath $linkPath)) { return $false }
+    try {
+        $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($linkPath)
+        if ($shortcut.Arguments -notmatch '-File\s+"([^"]+\\启动桌面布局\.ps1)"') { return $false }
+        $launcher = $Matches[1]
+        if (-not (Test-Path -LiteralPath $launcher -PathType Leaf)) { return $false }
+        $config = Join-Path (Split-Path -Parent $launcher) 'install.json'
+        $layout = Get-Content -LiteralPath $config -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+        return ($layout.Pet -eq $root)
+    } catch { return $false }
+}
+$usesLayoutStartup = Test-SpiritLayoutStartup
 
 function Write-PetLog {
     param([string]$Message)
@@ -156,6 +171,7 @@ $sync = [hashtable]::Synchronized(@{
     AiTasksReady = $false
     AiTasksError = ''
     ImUnread = $null
+    ImEnabled = $false
     ImReady = $false
     ImError = ''
     ImHistory = $null
@@ -188,6 +204,7 @@ $gpuPs.Runspace = $gpuRs
 [void]$gpuPs.AddScript({
     param($sync, $lib)
     . $lib
+    try {
     while (-not $sync.Stop) {
         try {
             $sync.Gpu = Get-GpuBusyPercent
@@ -202,6 +219,8 @@ $gpuPs.Runspace = $gpuRs
             $waited++
         }
     }
+    } finally { Close-SpiritGpuSampler }
+
 }).AddArgument($sync).AddArgument($lib)
 $gpuHandle = $gpuPs.BeginInvoke()
 
@@ -241,8 +260,10 @@ $aiPs.Runspace = $aiRs
 }).AddArgument($sync).AddArgument($aiTasksLib)
 $aiHandle = $aiPs.BeginInvoke()
 
-$imPs = [powershell]::Create()
-$imRs = [runspacefactory]::CreateRunspace()
+function Start-SpiritImIfNeeded {
+    if (!$sync.ImEnabled -or $null -ne $script:imPs) { return }
+$script:imPs = [powershell]::Create()
+$script:imRs = [runspacefactory]::CreateRunspace()
 $imRs.Open()
 $imPs.Runspace = $imRs
 [void]$imPs.AddScript({
@@ -256,7 +277,8 @@ $imPs.Runspace = $imRs
         $sync.ImReady = $true
     }
 }).AddArgument($sync).AddArgument($imLib)
-$imHandle = $imPs.BeginInvoke()
+$script:imHandle = $imPs.BeginInvoke()
+}
 
 $xaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -266,8 +288,8 @@ $xaml = @'
         AllowsTransparency="True"
         Background="Transparent"
         Topmost="True"
-        ShowInTaskbar="True"
-        SizeToContent="WidthAndHeight"
+        ShowInTaskbar="False"
+        SizeToContent="Width" Height="32"
         ResizeMode="NoResize"
         UseLayoutRounding="True"
         SnapsToDevicePixels="True"
@@ -903,6 +925,15 @@ function Set-Bar {
     $bar.Width = 118 * ($clamped / 100.0)
 }
 
+$script:spiritBrushes = @{}
+function Get-SpiritSolidBrush([string]$colorCode) {
+    if (!$script:spiritBrushes.ContainsKey($colorCode)) {
+        $solid = [System.Windows.Media.BrushConverter]::new().ConvertFromString($colorCode)
+        if ($solid.CanFreeze) { $solid.Freeze() }
+        $script:spiritBrushes[$colorCode] = $solid
+    }
+    return $script:spiritBrushes[$colorCode]
+}
 function Set-QuotaDisplay {
     param([string]$Prefix, $Reading, [string]$Accent)
     if ($Prefix -eq 'Token') {
@@ -957,7 +988,7 @@ function Set-QuotaDisplay {
     elseif ($Reading.State -ne 'ok') { $color = '#8EA0B8' }
 
     if ($color) {
-        $cardBrush = [System.Windows.Media.BrushConverter]::new().ConvertFromString($color)
+        $cardBrush = Get-SpiritSolidBrush $color
         $headBrush = $cardBrush
     } else {
         $cardBrush = $window.Resources['QuotaCardChromaBrush']
@@ -1025,7 +1056,7 @@ function Set-CodexQuotaDisplay {
     $cardBrush = $window.Resources['QuotaCardChromaBrush']
     $headBrush = $window.Resources['QuotaHeadChromaBrush']
     if ($color) {
-        $cardBrush = [System.Windows.Media.BrushConverter]::new().ConvertFromString($color)
+        $cardBrush = Get-SpiritSolidBrush $color
         $headBrush = $cardBrush
     }
     (Find 'CodexHeadWindowText').Text = $label
@@ -1145,11 +1176,161 @@ function Update-DetailsPosition {
     }
 }
 
+function Update-SpiritDetailFields {
+    param([string]$mood, [double]$cpu, [double]$ramPct, $temp)
+    $moodLabel = '在桌面上发呆'
+    if ($mood -eq 'hot') { $moodLabel = '有点热，我想吹吹风' }
+    elseif ($mood -eq 'busy') { $moodLabel = '这台电脑正在忙' }
+    elseif ($mood -eq 'sleep') { $moodLabel = '好安静，我打个盹' }
+    (Find 'MoodText').Text = $moodLabel
+    (Find 'MachineText').Text = '{0} · {1}' -f $sync.CpuName, $sync.UptimeText
+
+    $cpuText = '{0:N0}%' -f $cpu
+    if ($sync.CpuMhz) { $cpuText = '{0:N0}% · {1:N1} GHz' -f $cpu, ([double]$sync.CpuMhz / 1000) }
+    (Find 'CpuVal').Text = $cpuText
+    Set-Bar 'CpuBar' $cpu
+
+    (Find 'RamVal').Text = '{0:N1}/{1:N1} GB' -f [double]$sync.RamUsedGB, [double]$sync.RamTotalGB
+    Set-Bar 'RamBar' $ramPct
+
+    $diskPct = 0.0
+    if ($null -ne $sync.DiskUsedPct) { $diskPct = [double]$sync.DiskUsedPct }
+    $diskMark = '›'
+    if ($script:diskOpen) { $diskMark = '⌄' }
+    (Find 'DiskVal').Text = ('{0:N0}% {1}' -f $diskPct, $diskMark)
+    Set-Bar 'DiskBar' $diskPct
+    if ($script:diskOpen) {
+        $rows = @($sync.Disks)
+        $stamp = (($rows | ForEach-Object { '{0}{1}' -f $_.Name, $_.UsedPct }) -join '|')
+        if ($stamp -ne $diskStamp) {
+            $script:diskStamp = $stamp
+            $hostPanel = Find 'DiskHost'
+            $hostPanel.Children.Clear()
+            foreach ($disk in $rows) {
+                $line = New-Object System.Windows.Controls.TextBlock
+                $line.Text = '{0}  已用 {1}% · 剩余 {2} GB / {3} GB' -f $disk.Name, $disk.UsedPct, $disk.FreeGB, $disk.SizeGB
+                $line.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString('#8EA0B8')
+                $line.FontSize = 11
+                $line.Margin = '0,1,0,0'
+                [void]$hostPanel.Children.Add($line)
+            }
+        }
+    }
+
+    if ($null -eq $temp) {
+        (Find 'TempVal').Text = '无读数'
+        Set-Bar 'TempBar' 0
+        (Find 'TempHint').Text = '这台机器没有返回热区温度'
+    } else {
+        (Find 'TempVal').Text = '{0:N1} °C' -f [double]$temp
+        $tempPct = (([double]$temp - 35) / 60) * 100
+        Set-Bar 'TempBar' $tempPct
+        $zone = [string]$sync.TempZone
+        if (-not $zone) { $zone = 'THM0' }
+        $hint = '固件热区 {0}' -f $zone
+        if ($null -ne $sync.Passive -and [double]$sync.Passive -lt 99) {
+            $hint = '{0} · 正在温控降频' -f $hint
+        }
+        (Find 'TempHint').Text = $hint
+    }
+
+
+    if ($sync.GpuKnown -and $null -ne $sync.Gpu) {
+        (Find 'GpuVal').Text = '{0:N0}%' -f [double]$sync.Gpu
+        Set-Bar 'GpuBar' ([double]$sync.Gpu)
+    }
+    (Find 'GpuHint').Text = [string]$sync.GpuName
+
+    $downText = Format-Rate ([double]$sync.NetDown)
+    $upText = Format-Rate ([double]$sync.NetUp)
+    $netBytes = [double]$sync.NetDown + [double]$sync.NetUp
+    $netPct = 0.0
+    if ($netBytes -ge 1KB) { $netPct = [math]::Min(100, ($netBytes / 8MB) * 100) }
+    (Find 'NetVal').Text = ('↓ {0}' -f $downText)
+    $netHint = '↑ {0}' -f $upText
+    if ($sync.NetName) { $netHint = '{0}   {1}' -f $sync.NetName, $netHint }
+    (Find 'NetHint').Text = $netHint
+    Set-Bar 'NetBar' $netPct
+    if ($sync.IpAddress) { (Find 'IpVal').Text = [string]$sync.IpAddress }
+    else { (Find 'IpVal').Text = '未连接' }
+    $vpnRows = @($sync.VpnRows)
+    $vpnStamp = (($vpnRows | ForEach-Object { '{0}|{1}|{2}|{3}' -f $_.Label, $_.Ip, $_.Place, $_.Code }) -join ';')
+    if ($vpnStamp -ne $script:vpnStamp) {
+        $script:vpnStamp = $vpnStamp
+        $vpnHost = Find 'VpnHost'
+        $vpnHost.Children.Clear()
+        if (-not $sync.VpnOn -or $vpnRows.Count -eq 0) {
+            $vpnHost.Visibility = 'Collapsed'
+        } else {
+            $vpnHost.Visibility = 'Visible'
+            $rowIndex = 0
+            foreach ($vpnRow in $vpnRows) {
+                $line = New-Object System.Windows.Controls.Grid
+                if ($rowIndex -gt 0) { $line.Margin = '0,6,0,0' }
+                $rowIndex++
+                $c0 = New-Object System.Windows.Controls.ColumnDefinition
+                $c0.Width = [System.Windows.GridLength]::new(46)
+                $c1 = New-Object System.Windows.Controls.ColumnDefinition
+                $c1.Width = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
+                [void]$line.ColumnDefinitions.Add($c0)
+                [void]$line.ColumnDefinitions.Add($c1)
+                $label = New-Object System.Windows.Controls.TextBlock
+                $label.Text = [string]$vpnRow.Label
+                $label.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString('#D5DEEA')
+                $label.VerticalAlignment = 'Center'
+                [void]$line.Children.Add($label)
+                $pack = New-Object System.Windows.Controls.StackPanel
+                $pack.Orientation = 'Horizontal'
+                $pack.HorizontalAlignment = 'Right'
+                [System.Windows.Controls.Grid]::SetColumn($pack, 1)
+                $iconBorder = New-Object System.Windows.Controls.Border
+                $iconBorder.Width = 22
+                $iconBorder.Height = 15
+                $iconBorder.Margin = '0,0,6,0'
+                $iconBorder.CornerRadius = '1'
+                $iconBorder.ClipToBounds = $true
+                $iconBorder.VerticalAlignment = 'Center'
+                $icon = New-Object System.Windows.Controls.Canvas
+                $iconBorder.Child = $icon
+                Draw-PlaceIcon $icon ([string]$vpnRow.Code) ([string]$vpnRow.Kind)
+                $place = New-Object System.Windows.Controls.TextBlock
+                $place.Text = [string]$vpnRow.Place
+                $place.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString('#D6E4F5')
+                $place.FontSize = 12
+                $place.Margin = '0,0,8,0'
+                $place.VerticalAlignment = 'Center'
+                $ipText = New-Object System.Windows.Controls.TextBlock
+                $ipText.Text = [string]$vpnRow.Ip
+                $ipText.Foreground = [System.Windows.Media.Brushes]::White
+                $ipText.VerticalAlignment = 'Center'
+                [void]$pack.Children.Add($iconBorder)
+                [void]$pack.Children.Add($place)
+                [void]$pack.Children.Add($ipText)
+                [void]$line.Children.Add($pack)
+                [void]$vpnHost.Children.Add($line)
+            }
+        }
+    }
+
+    if ($sync.HasBattery) {
+        (Find 'BatteryRow').Visibility = 'Visible'
+        $pct = [double]$sync.BatteryPct
+        Set-Bar 'BatBar' $pct
+        if ($sync.Charging) { $batText = '充电 {0:N0}%' -f $pct }
+        elseif (-not $sync.OnAc) { $batText = '放电 {0:N0}%' -f $pct }
+        else { $batText = '电源 {0:N0}%' -f $pct }
+        (Find 'BatVal').Text = $batText
+    } else {
+        (Find 'BatteryRow').Visibility = 'Collapsed'
+    }
+}
+
 function Set-Expanded {
     param([bool]$Show)
     $script:expanded = $Show
     if ($Show) {
         $card.Visibility = 'Visible'
+        if ($sync.Ready) { Update-SpiritDetailFields $anim.Mood $sync.Cpu $sync.RamPct $sync.TempC }
         (Find 'MenuPanel').Header = '收起数据'
         $detailsWindow.Topmost = $window.Topmost
         if ($null -eq $detailsWindow.Owner) { $detailsWindow.Owner = $window }
@@ -1873,9 +2054,9 @@ function Update-StripHitTest {
     if ($script:stripDragging) { return }
     if ($null -eq $script:aiWindow -or -not $script:aiWindow.IsVisible -or -not $script:aiWindow.IsLoaded -or $null -eq $script:aiBody) { return }
     $hwnd = [System.Windows.Interop.WindowInteropHelper]::new($script:aiWindow).EnsureHandle()
-    $pt = New-Object SpiritNative.Dpi+POINT
+    $pt = [SpiritNative.Dpi+POINT]::new()
     if (-not [SpiritNative.Dpi]::GetCursorPos([ref]$pt)) { return }
-    $rect = New-Object SpiritNative.Dpi+RECT
+    $rect = [SpiritNative.Dpi+RECT]::new()
     if (-not [SpiritNative.Dpi]::GetWindowRect($hwnd, [ref]$rect)) { return }
     $inside = ($pt.X -ge $rect.Left -and $pt.X -lt $rect.Right -and $pt.Y -ge $rect.Top -and $pt.Y -lt $rect.Bottom)
     $interactive = $false
@@ -2225,8 +2406,8 @@ function Update-ImPreviewPosition {
         $anchorHandle = [System.Windows.Interop.WindowInteropHelper]::new($window).EnsureHandle()
     }
     $pvHandle = [System.Windows.Interop.WindowInteropHelper]::new($script:imPreviewWindow).EnsureHandle()
-    $anchorRect = New-Object SpiritNative.Dpi+RECT
-    $pvRect = New-Object SpiritNative.Dpi+RECT
+    $anchorRect = [SpiritNative.Dpi+RECT]::new()
+    $pvRect = [SpiritNative.Dpi+RECT]::new()
     if (-not [SpiritNative.Dpi]::GetWindowRect($anchorHandle, [ref]$anchorRect)) { return }
     if (-not [SpiritNative.Dpi]::GetWindowRect($pvHandle, [ref]$pvRect)) { return }
     $dpi = [SpiritNative.Dpi]::GetDpiForWindow($pvHandle)
@@ -2310,8 +2491,8 @@ function Update-AiTasksPosition {
     if ($null -eq $script:aiWindow -or -not $script:aiWindow.IsLoaded -or -not $script:aiWindow.IsVisible) { return }
     $petHandle = [System.Windows.Interop.WindowInteropHelper]::new($window).EnsureHandle()
     $aiHandle = [System.Windows.Interop.WindowInteropHelper]::new($script:aiWindow).EnsureHandle()
-    $petRect = New-Object SpiritNative.Dpi+RECT
-    $aiRect = New-Object SpiritNative.Dpi+RECT
+    $petRect = [SpiritNative.Dpi+RECT]::new()
+    $aiRect = [SpiritNative.Dpi+RECT]::new()
     if (-not [SpiritNative.Dpi]::GetWindowRect($petHandle, [ref]$petRect)) { return }
     if (-not [SpiritNative.Dpi]::GetWindowRect($aiHandle, [ref]$aiRect)) { return }
     $dpi = [SpiritNative.Dpi]::GetDpiForWindow($aiHandle)
@@ -2336,6 +2517,7 @@ function Update-AiTasksPosition {
             $y = [math]::Max($wa.Top, [math]::Min($y, $maxY))
         }
     }
+    if ($aiRect.Left -eq $x -and $aiRect.Top -eq $y) { return }
     [void][SpiritNative.Dpi]::SetWindowPos($aiHandle, [IntPtr]::Zero, $x, $y, 0, 0, 0x15)
 }
 
@@ -2390,12 +2572,14 @@ function Update-AiTasksDisplay {
 Initialize-AiWindow
 Initialize-ImPreviewWindow
 
-$settings = @{ Left = $null; Top = $null; Topmost = $true; Expanded = $false; Scale = 0.72; ShowAiTasks = $true; ShowImMessages = $true; StripDocked = $true; StripMinimized = $false; StripLeft = $null; StripTop = $null }
+$settings = @{ Left = $null; Top = $null; Topmost = $true; Expanded = $false; Scale = 0.72; ShowAiTasks = $true; ShowImMessages = $false; StripDocked = $true; StripMinimized = $false; StripLeft = $null; StripTop = $null }
+$settings.StartWithLayout = $true
 if (Test-Path $statePath) {
     try {
         $saved = Get-Content -Path $statePath -Raw -Encoding UTF8 | ConvertFrom-Json
         $settings.Left = $saved.Left
         $settings.Top = $saved.Top
+        if ($saved.StartWithLayout -is [bool]) { $settings.StartWithLayout = $saved.StartWithLayout }
         if ($null -ne $saved.Topmost) { $settings.Topmost = [bool]$saved.Topmost }
         # Start compact on every launch; the remaining data is click-to-open.
         if ($null -ne $saved.Scale) { $settings.Scale = [double]$saved.Scale }
@@ -2428,8 +2612,8 @@ function Set-PetScale {
     if ($Value -gt 1.4) { $Value = 1.4 }
     $script:scale = $Value
     $rootScale = Find 'RootScale'
-    $rootScale.ScaleX = $Value
-    $rootScale.ScaleY = $Value
+    $rootScale.ScaleX = [Math]::Min(1.0, $Value)
+    $rootScale.ScaleY = [Math]::Min(1.0, $Value)
     $detailsScale.ScaleX = $Value
     $detailsScale.ScaleY = $Value
     if ($null -ne $script:aiScale) {
@@ -2467,6 +2651,7 @@ function Save-State {
         Left     = [math]::Round($window.Left, 1)
         Top      = [math]::Round($window.Top, 1)
         Topmost  = [bool]$window.Topmost
+        StartWithLayout = [bool]$settings.StartWithLayout
         Expanded = [bool]$script:expanded
         Scale    = $script:scale
         ShowAiTasks = [bool]$settings.ShowAiTasks
@@ -2481,11 +2666,11 @@ function Save-State {
 
 function Move-ToCorner {
     if ($pointer.Down) { return }
-    $helper = New-Object System.Windows.Interop.WindowInteropHelper $window
+    $helper = [System.Windows.Interop.WindowInteropHelper]::new($window)
     $hwnd = $helper.EnsureHandle()
     $screen = [System.Windows.Forms.Screen]::FromHandle($hwnd)
     $bounds = $screen.Bounds
-    $rect = New-Object SpiritNative.Dpi+RECT
+    $rect = [SpiritNative.Dpi+RECT]::new()
     if (-not [SpiritNative.Dpi]::GetWindowRect($hwnd, [ref]$rect)) { return }
     $width = $rect.Right - $rect.Left
     $height = $rect.Bottom - $rect.Top
@@ -2502,7 +2687,7 @@ function Move-ToCorner {
 }
 
 function Test-OnScreen {
-    $helper = New-Object System.Windows.Interop.WindowInteropHelper $window
+    $helper = [System.Windows.Interop.WindowInteropHelper]::new($window)
     $hwnd = $helper.Handle
     if ($hwnd -eq [IntPtr]::Zero) { return $true }
     $dpi = [SpiritNative.Dpi]::GetDpiForWindow($hwnd)
@@ -2766,10 +2951,14 @@ Set-PetScale 1
 (Find 'MenuAiTasks').IsChecked = [bool]$settings.ShowAiTasks
 (Find 'MenuImMessages').Add_Click({
     $settings.ShowImMessages = [bool](Find 'MenuImMessages').IsChecked
+    $sync.ImEnabled = $settings.ShowImMessages
+    Start-SpiritImIfNeeded
     Update-ImBadges
     Update-AiTasksDisplay
     Save-State
 })
+$sync.ImEnabled = [bool]$settings.ShowImMessages
+    Start-SpiritImIfNeeded
 (Find 'MenuImMessages').IsChecked = [bool]$settings.ShowImMessages
 (Find 'MenuStripDock').Add_Click({
     Set-StripDocked $true
@@ -2777,6 +2966,11 @@ Set-PetScale 1
 })
 (Find 'MenuStartup').Add_Click({
     $want = [bool](Find 'MenuStartup').IsChecked
+    if ($usesLayoutStartup) {
+        $settings.StartWithLayout = $want
+        Save-State
+        return
+    }
     if ($want) {
         $shell = New-Object -ComObject WScript.Shell
         $link = $shell.CreateShortcut($startupLink)
@@ -2790,7 +2984,11 @@ Set-PetScale 1
         Remove-Item $startupLink -Force
     }
 })
-(Find 'MenuStartup').IsChecked = Test-Path $startupLink
+if ($usesLayoutStartup) {
+    (Find 'MenuStartup').IsChecked = $settings.StartWithLayout
+} else {
+    (Find 'MenuStartup').IsChecked = Test-Path $startupLink
+}
 
 $timer = New-Object System.Windows.Threading.DispatcherTimer
 $timer.Interval = [TimeSpan]::FromMilliseconds(33)
@@ -2821,11 +3019,11 @@ $timer.Add_Tick({
 
     if ($anim.Blink -gt 0) {
         $anim.Blink--
-        $lidL.Opacity = 1
-        $lidR.Opacity = 1
+        if ($lidL.Opacity -ne 1) { $lidL.Opacity = 1; $lidR.Opacity = 1 }
+
     } else {
-        $lidL.Opacity = 0
-        $lidR.Opacity = 0
+        if ($lidL.Opacity -ne 0) { $lidL.Opacity = 0; $lidR.Opacity = 0 }
+
         $anim.NextBlink--
         if ($anim.NextBlink -le 0) {
             $anim.Blink = 5
@@ -2853,151 +3051,7 @@ $timer.Add_Tick({
         Set-Mood $mood
     }
 
-    $moodLabel = '在桌面上发呆'
-    if ($mood -eq 'hot') { $moodLabel = '有点热，我想吹吹风' }
-    elseif ($mood -eq 'busy') { $moodLabel = '这台电脑正在忙' }
-    elseif ($mood -eq 'sleep') { $moodLabel = '好安静，我打个盹' }
-    (Find 'MoodText').Text = $moodLabel
-    (Find 'MachineText').Text = '{0} · {1}' -f $sync.CpuName, $sync.UptimeText
-
-    $cpuText = '{0:N0}%' -f $cpu
-    if ($sync.CpuMhz) { $cpuText = '{0:N0}% · {1:N1} GHz' -f $cpu, ([double]$sync.CpuMhz / 1000) }
-    (Find 'CpuVal').Text = $cpuText
-    Set-Bar 'CpuBar' $cpu
-
-    (Find 'RamVal').Text = '{0:N1}/{1:N1} GB' -f [double]$sync.RamUsedGB, [double]$sync.RamTotalGB
-    Set-Bar 'RamBar' $ramPct
-
-    $diskPct = 0.0
-    if ($null -ne $sync.DiskUsedPct) { $diskPct = [double]$sync.DiskUsedPct }
-    $diskMark = '›'
-    if ($script:diskOpen) { $diskMark = '⌄' }
-    (Find 'DiskVal').Text = ('{0:N0}% {1}' -f $diskPct, $diskMark)
-    Set-Bar 'DiskBar' $diskPct
-    if ($script:diskOpen) {
-        $rows = @($sync.Disks)
-        $stamp = (($rows | ForEach-Object { '{0}{1}' -f $_.Name, $_.UsedPct }) -join '|')
-        if ($stamp -ne $diskStamp) {
-            $script:diskStamp = $stamp
-            $hostPanel = Find 'DiskHost'
-            $hostPanel.Children.Clear()
-            foreach ($disk in $rows) {
-                $line = New-Object System.Windows.Controls.TextBlock
-                $line.Text = '{0}  已用 {1}% · 剩余 {2} GB / {3} GB' -f $disk.Name, $disk.UsedPct, $disk.FreeGB, $disk.SizeGB
-                $line.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString('#8EA0B8')
-                $line.FontSize = 11
-                $line.Margin = '0,1,0,0'
-                [void]$hostPanel.Children.Add($line)
-            }
-        }
-    }
-
-    if ($null -eq $temp) {
-        (Find 'TempVal').Text = '无读数'
-        Set-Bar 'TempBar' 0
-        (Find 'TempHint').Text = '这台机器没有返回热区温度'
-    } else {
-        (Find 'TempVal').Text = '{0:N1} °C' -f [double]$temp
-        $tempPct = (([double]$temp - 35) / 60) * 100
-        Set-Bar 'TempBar' $tempPct
-        $zone = [string]$sync.TempZone
-        if (-not $zone) { $zone = 'THM0' }
-        $hint = '固件热区 {0}' -f $zone
-        if ($null -ne $sync.Passive -and [double]$sync.Passive -lt 99) {
-            $hint = '{0} · 正在温控降频' -f $hint
-        }
-        (Find 'TempHint').Text = $hint
-    }
-
-
-    if ($sync.GpuKnown -and $null -ne $sync.Gpu) {
-        (Find 'GpuVal').Text = '{0:N0}%' -f [double]$sync.Gpu
-        Set-Bar 'GpuBar' ([double]$sync.Gpu)
-    }
-    (Find 'GpuHint').Text = [string]$sync.GpuName
-
-    $downText = Format-Rate ([double]$sync.NetDown)
-    $upText = Format-Rate ([double]$sync.NetUp)
-    $netBytes = [double]$sync.NetDown + [double]$sync.NetUp
-    $netPct = 0.0
-    if ($netBytes -ge 1KB) { $netPct = [math]::Min(100, ($netBytes / 8MB) * 100) }
-    (Find 'NetVal').Text = ('↓ {0}' -f $downText)
-    $netHint = '↑ {0}' -f $upText
-    if ($sync.NetName) { $netHint = '{0}   {1}' -f $sync.NetName, $netHint }
-    (Find 'NetHint').Text = $netHint
-    Set-Bar 'NetBar' $netPct
-    if ($sync.IpAddress) { (Find 'IpVal').Text = [string]$sync.IpAddress }
-    else { (Find 'IpVal').Text = '未连接' }
-    $vpnRows = @($sync.VpnRows)
-    $vpnStamp = (($vpnRows | ForEach-Object { '{0}|{1}|{2}|{3}' -f $_.Label, $_.Ip, $_.Place, $_.Code }) -join ';')
-    if ($vpnStamp -ne $script:vpnStamp) {
-        $script:vpnStamp = $vpnStamp
-        $vpnHost = Find 'VpnHost'
-        $vpnHost.Children.Clear()
-        if (-not $sync.VpnOn -or $vpnRows.Count -eq 0) {
-            $vpnHost.Visibility = 'Collapsed'
-        } else {
-            $vpnHost.Visibility = 'Visible'
-            $rowIndex = 0
-            foreach ($vpnRow in $vpnRows) {
-                $line = New-Object System.Windows.Controls.Grid
-                if ($rowIndex -gt 0) { $line.Margin = '0,6,0,0' }
-                $rowIndex++
-                $c0 = New-Object System.Windows.Controls.ColumnDefinition
-                $c0.Width = [System.Windows.GridLength]::new(46)
-                $c1 = New-Object System.Windows.Controls.ColumnDefinition
-                $c1.Width = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
-                [void]$line.ColumnDefinitions.Add($c0)
-                [void]$line.ColumnDefinitions.Add($c1)
-                $label = New-Object System.Windows.Controls.TextBlock
-                $label.Text = [string]$vpnRow.Label
-                $label.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString('#D5DEEA')
-                $label.VerticalAlignment = 'Center'
-                [void]$line.Children.Add($label)
-                $pack = New-Object System.Windows.Controls.StackPanel
-                $pack.Orientation = 'Horizontal'
-                $pack.HorizontalAlignment = 'Right'
-                [System.Windows.Controls.Grid]::SetColumn($pack, 1)
-                $iconBorder = New-Object System.Windows.Controls.Border
-                $iconBorder.Width = 22
-                $iconBorder.Height = 15
-                $iconBorder.Margin = '0,0,6,0'
-                $iconBorder.CornerRadius = '1'
-                $iconBorder.ClipToBounds = $true
-                $iconBorder.VerticalAlignment = 'Center'
-                $icon = New-Object System.Windows.Controls.Canvas
-                $iconBorder.Child = $icon
-                Draw-PlaceIcon $icon ([string]$vpnRow.Code) ([string]$vpnRow.Kind)
-                $place = New-Object System.Windows.Controls.TextBlock
-                $place.Text = [string]$vpnRow.Place
-                $place.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString('#D6E4F5')
-                $place.FontSize = 12
-                $place.Margin = '0,0,8,0'
-                $place.VerticalAlignment = 'Center'
-                $ipText = New-Object System.Windows.Controls.TextBlock
-                $ipText.Text = [string]$vpnRow.Ip
-                $ipText.Foreground = [System.Windows.Media.Brushes]::White
-                $ipText.VerticalAlignment = 'Center'
-                [void]$pack.Children.Add($iconBorder)
-                [void]$pack.Children.Add($place)
-                [void]$pack.Children.Add($ipText)
-                [void]$line.Children.Add($pack)
-                [void]$vpnHost.Children.Add($line)
-            }
-        }
-    }
-
-    if ($sync.HasBattery) {
-        (Find 'BatteryRow').Visibility = 'Visible'
-        $pct = [double]$sync.BatteryPct
-        Set-Bar 'BatBar' $pct
-        if ($sync.Charging) { $batText = '充电 {0:N0}%' -f $pct }
-        elseif (-not $sync.OnAc) { $batText = '放电 {0:N0}%' -f $pct }
-        else { $batText = '电源 {0:N0}%' -f $pct }
-        (Find 'BatVal').Text = $batText
-    } else {
-        (Find 'BatteryRow').Visibility = 'Collapsed'
-    }
+    if ($script:expanded -or $Shot) { Update-SpiritDetailFields $mood $cpu $ramPct $temp }
 
     if ($Shot -and -not $script:ShotDone -and $null -ne $temp -and $sync.QuotaReady) {
         $script:ShotDone = $true
@@ -3067,15 +3121,15 @@ $window.Add_Closed({
     try { $fast.Stop() } catch {}
     try { $gpuPs.Stop() } catch {}
     try { $aiPs.Stop() } catch {}
-    try { $imPs.Stop() } catch {}
+    if ($null -ne $script:imPs) { try { $imPs.Stop() } catch {} }
     try { $fastRs.Close() } catch {}
     try { $gpuRs.Close() } catch {}
     try { $aiRs.Close() } catch {}
-    try { $imRs.Close() } catch {}
+    if ($null -ne $script:imPs) { try { $imRs.Close() } catch {} }
     try { $quotaPs.Stop() } catch {}
     try { $quotaRs.Close() } catch {}
     try { $aiPs.Dispose(); $aiRs.Dispose() } catch {}
-    try { $imPs.Dispose(); $imRs.Dispose() } catch {}
+    if ($null -ne $script:imPs) { try { $imPs.Dispose(); $imRs.Dispose() } catch {} }
     try { $quotaPs.Dispose(); $quotaRs.Dispose() } catch {}
     try { $created.ReleaseMutex() } catch {}
     try { $created.Dispose() } catch {}

@@ -24,3 +24,18 @@
 Thumbs.db
 Desktop.ini
 *.tmp
+
+# Generated locally for each installation
+/build/
+/发布/
+/SpiritGpu.dll
+/TreeDock/*.exe
+/TreeDock/*.json
+/TreeDock/Rainmeter/*
+!/TreeDock/Rainmeter/Skins/
+/TreeDock/Rainmeter/Skins/*
+!/TreeDock/Rainmeter/Skins/TreeDock/
+/TreeDock/Rainmeter/Skins/TreeDock/*
+!/TreeDock/Rainmeter/Skins/TreeDock/@Resources/
+/TreeDock/Rainmeter/Skins/TreeDock/@Resources/*
+!/TreeDock/Rainmeter/Skins/TreeDock/@Resources/VolumeBar.lua
